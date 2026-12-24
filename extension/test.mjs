@@ -52,3 +52,15 @@ test('PDF and Kindle headers',()=>{
   assert.ok(valid(Buffer.from('%PDF-1.4'),'pdf'))
   for(const f of ['mobi','azw3']) assert.ok(valid(Buffer.from(' '.repeat(60)+'BOOKMOBI'),f))
 })
+test('toolbar capture extracts the work ID and keeps the next page filter',async t=>{
+  const {capture}=await import('./capture.mjs')
+  globalThis.location=new URL(origin+'/users/jiuxiao/pseuds/jiuxiao/works?fandom_id=23172234')
+  const next=location.href+'&page=2'
+  const anchor={origin,pathname:'/works/33539260',textContent:' Test '}
+  globalThis.document={title:'Works',querySelector:s=>s.startsWith('ol.pagination')?{href:next}:null,
+    querySelectorAll:s=>s==='li.blurb'?[{querySelector:q=>q.startsWith('h4')?anchor:null}]:[]}
+  t.after(()=>{delete globalThis.document;delete globalThis.location})
+  const data=capture()
+  assert.equal(data.next,next)
+  assert.deepEqual(data.rows,[{id:'33539260',title:'Test',stamp:''}])
+})

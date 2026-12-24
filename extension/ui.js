@@ -5,11 +5,16 @@ const dict={
  all:['从当前页到末页','Current through last page'],one:['仅当前页','Current page only'],
  update:['只下载新增和更新','New & changed'],skipMode:['跳过已下载','Skip downloaded'],force:['全部重新下载','Download all again'],
  folder:['作者 / 标题 [ID]','Author / Title [ID]'],title:['标题 [ID]','Title [ID]'],add:['加入队列','Add to queue'],
- note:['保存至下载目录下的 AO3 文件夹。关闭本页后继续处理，请保持浏览器和网络连接。','Saved under Downloads / AO3. Keep the browser online. You can close this tab.'],
+ note:['批量任务会依次打开临时标签页，请勿手动关闭。文件保存至下载目录下的 AO3 文件夹。关闭本页后继续处理，请保持浏览器和网络连接。','Batch tasks use temporary tabs. Saved under Downloads / AO3. Keep the browser online. You can close this tab.'],
  queue:['下载任务','Queue'],empty:['还没有任务。打开 AO3 页面后点击扩展图标即可带入链接。','No tasks yet. Click the extension on an AO3 page to import its URL.'],
  run:['排队或处理中','Queued / running'],paused:['已暂停','Paused'],cancelled:['已取消','Cancelled'],done:['完成','Done'],skip:['跳过','Skipped'],failed:['失败','Failed'],
  pause:['暂停','Pause'],resume:['继续','Resume'],retry:['重试失败项','Retry failed'],cancel:['取消任务','Cancel'],remove:['移除记录','Dismiss'],
  pages:['已读取页数','Pages read'],total:['已发现','Found'],wait:['下次请求','Next request'],items:['作品明细','Works'],pending:['待处理','Pending'],
+ TAB:['临时标签页关闭或读取超时，请检查页面后继续。','Tab closed or timed out. Check the page.'],
+ LOGIN:['请在 AO3 登录后继续。','Sign in on AO3 before resuming.'],
+ VERIFY:['请在保留的标签页完成人工验证后继续。','Check the verification tab before resuming.'],
+ RATING:['作品有分级提示，请在 AO3 查看后再继续。','Review the rating notice on AO3.'],
+ REDIRECT:['页面地址发生变化，请检查保留的标签页。','Unexpected redirect. Check the tab.'],
  CHECK:['请在 AO3 检查登录、分级提示或人工验证，再点继续。','Check login, rating prompts or verification on AO3, then resume.'],
  EMPTY:['未识别到作品，请检查列表、筛选条件和登录状态。','No works found. Check filters and login.'],
  NETWORK:['连接失败或超时，请检查 VPN。','Connection failed or timed out. Check VPN.'],
@@ -31,7 +36,10 @@ $('url').value=decodeURIComponent(location.hash.slice(1))
 const keyFromTab=location.hash.slice(1)
 const visible=keyFromTab ? (await chrome.storage.session.get(keyFromTab))[keyFromTab] : null
 if(visible) await chrome.storage.session.remove(keyFromTab)
-if(visible?.links) {
+if(visible?.rows?.length) {
+  $('alert').textContent=(lang?'Captured works from this tab · ':'已从当前页面读取作品 · ')+new Set(visible.rows.map(w=>w.id)).size
+  $('url').oninput=()=>$('alert').textContent=''
+} else if(visible?.links) {
   const options=[...$('format').options]
   const available=options.filter(o=>matchLink(visible.links,workId($('url').value),o.value))
   if(available.length) {

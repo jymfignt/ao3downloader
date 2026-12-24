@@ -1,4 +1,4 @@
-import {origin,matchLink,formats,source,workId,listing,details,delay,valid,filename,skip} from './core.mjs'
+import {origin,safe,matchLink,formats,source,workId,delay,valid,filename,skip} from './core.mjs'
 const worker = (op,data={})=>chrome.runtime.sendMessage({to:'worker',op,...data})
 const db = await new Promise((resolve,reject)=>{
   const req = indexedDB.open('archive',1)
@@ -34,7 +34,7 @@ function command(m) {
     const format=m.format || 'epub'
     if(!formats.includes(format)) throw Error('FORMAT')
     state.jobs.unshift({key:crypto.randomUUID(),format,url,mode:m.mode,naming:m.naming,all:m.all,
-      next:id?'':url,pages:[],items:id?[{id,title:id,stamp:'',visible:m.visible}]:[],status:'run',error:''})
+      snapshot:!id && m.visible?.rows?.length ? m.visible : null,next:id?'':url,pages:[],items:id?[{id,title:id,stamp:'',visible:m.visible}]:[],status:'run',error:''})
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
     if (!j) return
@@ -57,11 +57,21 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
   return true
 })
 const wait = ms=>new Promise(resolve=>setTimeout(resolve,ms))
-async function request(j,url,book=false) {
+async function pace(j,url) {
   j.current=url
   while(Date.now()<state.until && j.status==='run') await wait(Math.min(500,state.until-Date.now()))
   if(j.status!=='run') throw Error('STOP')
   state.until=Date.now()+5000+Math.random()*3000
+}
+async function readPage(j,url) {
+  await pace(j,url)
+  const data=await worker('page',{url})
+  if(data?.error==='429') state.until=Date.now()+300000
+  if(!data || data.error) throw Error(data?.error||'TAB')
+  return data
+}
+async function request(j,url) {
+  await pace(j,url)
   const r=await fetch(url,{credentials:'include',signal:AbortSignal.timeout(60000),cache:'no-store'})
   if(r.status===429) {
     state.until=Date.now()+delay(r.headers.get('retry-after'))
@@ -70,7 +80,7 @@ async function request(j,url,book=false) {
   if(new URL(r.url).origin!==origin || r.status===403 || r.status===401 ||
     r.headers.get('cf-mitigated')==='challenge' || r.url.includes('/users/login')) throw Error('CHECK')
   if(!r.ok) throw Error(String(r.status))
-  if(book) {
+  {
     const format=j.format||'epub'
     if(format!=='html' && r.headers.get('content-type')?.includes('text/html')) throw Error('CHECK')
     const blob=await r.blob()
@@ -78,9 +88,6 @@ async function request(j,url,book=false) {
     if(!valid(bytes,format)) throw Error(format==='html'?'BAD_HTML':'INVALID')
     return blob
   }
-  const doc=new DOMParser().parseFromString(await r.text(),'text/html')
-  if(doc.querySelector('#challenge-form, #challenge-running, #challenge-stage')) throw Error('CHECK')
-  return doc
 }
 async function save(j,i,blob) {
   const url=URL.createObjectURL(blob)
@@ -106,7 +113,11 @@ async function step(j,i) {
   if(!i) {
     if(!j.next) { j.status='done'; return }
     const page=j.next
-    const data=listing(await request(j,page),page)
+    j.current=page
+    const snap=j.snapshot || await readPage(j,page)
+    if(source(snap.url)!==page) throw Error('REDIRECT')
+    const data={items:[...new Map(snap.rows.map(w=>[w.id,w])).values()],next:snap.next?safe(snap.next,page):''}
+    delete j.snapshot
     if(!data.items.length) throw Error('EMPTY')
     const known=new Set(j.items.map(w=>w.id))
     j.items.push(...data.items.filter(w=>!known.has(w.id)))
@@ -117,16 +128,19 @@ async function step(j,i) {
   if(Number.isInteger(i.download)) return finish(j,i)
   if(skip(state.history[!j.format || j.format==='epub' ? i.id : i.id+'.'+j.format],i,j.mode)) { i.result='skip'; return }
   const url=origin+'/works/'+i.id
-  const visible=i.visible
+  let visible=i.visible
   delete i.visible
   const format=j.format||'epub'
-  const direct=matchLink(visible?.links || [visible?.href],i.id,format)
-  const meta=direct
-    ? {url:direct,title:visible.title||i.id,author:visible.author||'Anonymous'}
-    : details(await request(j,url),i.id,format)
+  let direct=matchLink(visible?.links || [visible?.href],i.id,format)
+  if(!direct) {
+    visible=await readPage(j,url)
+    direct=matchLink(visible.links,i.id,format)
+    if(!direct) throw Error('FORMAT')
+  }
+  const meta={url:direct,title:visible.title||i.title,author:visible.author||'Anonymous'}
   i.title=meta.title
   i.author=meta.author
-  const blob=await request(j,meta.url,true)
+  const blob=await request(j,meta.url)
   if(j.status==='run') await save(j,i,blob)
 }
 async function tick() {
