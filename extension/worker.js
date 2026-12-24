@@ -1,3 +1,4 @@
+import {capture} from './capture.mjs'
 import {source,workId} from './core.mjs'
 
 let creating
@@ -12,22 +13,42 @@ async function start() {
 chrome.action.onClicked.addListener(async tab=>{
   let hash = ''
   try { hash = encodeURIComponent(source(tab.url)) } catch {}
-  // Only read the visible download control after an explicit toolbar click.
-  if (hash && workId(tab.url)) {
+  if (hash) {
+    await chrome.storage.session.remove(hash)
     try {
-      const [{result}] = await chrome.scripting.executeScript({
-        target:{tabId:tab.id},
-        func:()=>({
-          links:[...document.querySelectorAll('a[href*="/downloads/"]')].map(a=>a.href),
-          title:document.querySelector('h2.title')?.textContent.trim(),
-          author:document.querySelector('h3.byline a[rel="author"]')?.textContent.trim()
-        })
-      })
-      await chrome.storage.session.set({[hash]:result?.links?.length ? result : null})
-    } catch { /* Fall back to fetching the work page. */ }
+      const result=await readTab(tab.id)
+      if(result?.url && source(result.url)===decodeURIComponent(hash))
+        await chrome.storage.session.set({[hash]:result})
+    } catch { /* A fresh tab can still read the page. */ }
   }
   chrome.tabs.create({url:chrome.runtime.getURL('index.html')+'#'+hash})
 })
+async function readTab(tabId) {
+  const [frame]=await chrome.scripting.executeScript({target:{tabId},func:capture})
+  return frame.result
+}
+// Never navigate or close the user's original tab. Only close the temporary
+// tab after successful extraction, if it is still inactive on the requested URL.
+async function readPage(url) {
+  if(source(url)!==url) return {error:'URL'}
+  const tab=await chrome.tabs.create({url,active:false})
+  try {
+    for(let n=0;n<80;n++) {
+      await new Promise(resolve=>setTimeout(resolve,500))
+      const current=await chrome.tabs.get(tab.id)
+      if(current.status!=='complete' || !current.url || current.url==='about:blank') continue
+      const data=await readTab(tab.id)
+      if(data?.error) return data
+      if(!data?.url || source(data.url)!==url) return {error:'REDIRECT'}
+      if(workId(url) ? !data.links.length : !data.rows.length)
+        return {error:workId(url)?'NO_LINK':'EMPTY'}
+      const latest=await chrome.tabs.get(tab.id)
+      if(!latest.active && latest.url===data.url) await chrome.tabs.remove(tab.id).catch(()=>{})
+      return data
+    }
+  } catch { return {error:'TAB'} }
+  return {error:'TAB'}
+}
 async function wake() {
   if ((await chrome.storage.local.get('active')).active) {
     await chrome.alarms.create('resume',{periodInMinutes:1})
@@ -39,6 +60,7 @@ chrome.runtime.onInstalled.addListener(wake)
 chrome.alarms.onAlarm.addListener(()=>start())
 async function handle(m) {
   switch(m.op) {
+    case 'page': return readPage(m.url)
     case 'open': await start(); return true
     case 'active':
       await chrome.storage.local.set({active:m.value})

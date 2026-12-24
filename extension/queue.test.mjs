@@ -82,3 +82,53 @@ test('legacy EPUB history does not skip HTML for the same work',async()=>{
   assert.ok(saved.history['17.html'])
   assert.equal(saved.history[17].stamp,'old')
 })
+test('captured filtered listing -> tab links -> HTML -> second page, without background page fetches',async t=>{
+  saved=null
+  const r=await boot()
+  const base=origin+'/users/jiuxiao/pseuds/jiuxiao/works?fandom_id=23172234'
+  const row={id:'33539260',title:'Example',stamp:'1'}
+  const next=base+'&page=2'
+  const original=chrome.runtime.sendMessage
+  t.after(()=>{chrome.runtime.sendMessage=original})
+  const calls=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op!=='page') return original(m)
+    calls.push(m.url)
+    if(m.url===next) return {url:next,rows:[row,{...row,id:'19'}]}
+    return {links:[origin+'/downloads/33539260/work.html']}
+  }
+  await r.command({...add,format:'html',url:base,all:true,visible:{url:base,rows:[row,row],next}})
+  const j=r.state.jobs[0]
+  await r.tick()
+  assert.equal(j.items.length,1)
+  assert.deepEqual(calls,[])
+  globalThis.fetch=async url=>{
+    assert.equal(url,origin+'/downloads/33539260/work.html')
+    return {url,status:200,headers:new Headers(),ok:true,blob:async()=>new Blob(['<div id="preface">test</div>'])}
+  }
+  const now=Date.now
+  let clock=now()
+  Date.now=()=>clock+=10000
+  t.after(()=>{Date.now=now})
+  await r.tick()
+  assert.equal(j.items[0].result,'done')
+  await r.tick()
+  assert.deepEqual(calls,[origin+'/works/33539260',next])
+  assert.equal(j.items.length,2)
+  assert.equal(j.pages.length,2)
+})
+test('old paused job without snapshot resumes via tab and preserves verification reason',async t=>{
+  saved=null
+  const r=await boot()
+  const original=chrome.runtime.sendMessage
+  t.after(()=>{chrome.runtime.sendMessage=original})
+  chrome.runtime.sendMessage=async m=>m.op==='page'?{error:'VERIFY'}:original(m)
+  await r.command({...add,url:origin+'/users/a/works',visible:null})
+  const j=r.state.jobs[0]
+  await r.command({op:'pause',key:j.key})
+  await r.command({op:'resume',key:j.key})
+  await r.tick()
+  assert.equal(j.status,'paused')
+  assert.equal(j.error,'VERIFY')
+  assert.equal(j.pages.length,0)
+})
