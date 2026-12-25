@@ -16,9 +16,17 @@ const dict={
  TAB:['临时标签页关闭或读取超时，请检查页面后继续。','Tab closed or timed out. Check the page.'],
  LOGIN:['请在 AO3 登录后继续。','Sign in on AO3 before resuming.'],
  VERIFY:['请在保留的标签页完成人工验证后继续。','Check the verification tab before resuming.'],
- RATING:['作品有分级提示，请在 AO3 查看后再继续。','Review the rating notice on AO3.'],
+ skipRating:['跳过本篇','Skip this work'],
+ RATING:['请在 AO3 确认分级。看到正文和 Download 后保留该标签页，再回这里点「继续」。','After reviewing the rating, keep the work tab with Download open, then resume here.'],
  REDIRECT:['页面地址发生变化，请检查保留的标签页。','Unexpected redirect. Check the tab.'],
- CHECK:['请在 AO3 检查登录、分级提示或人工验证，再点继续。','Check login, rating prompts or verification on AO3, then resume.'],
+ CHECK:['后台请求未获授权或需要验证，请检查作品页。','Background request denied or verification required.'],
+ manual:['已手动保存，继续下一篇','Already saved manually · next'],
+ native:['用浏览器下载本篇并继续','Download this work in browser and continue'],
+ directResume:['整批改为浏览器直接下载并继续','Use direct downloads for the rest of this batch'],
+ nativeWarning:['本批次可能包含成人或其他分级内容。点“确定”表示你已了解分级提示，并同意扩展在本任务中自动跟随 AO3 的“继续”链接。取消则不启用。不会更改账号偏好。登录、验证码仍需手动处理。\n\n将按当前范围逐篇下载 HTML，保存到浏览器下载目录的 AO3 文件夹。重名会自动编号，不覆盖旧文件。扩展不检查正文，建议抽查。请保持浏览器和网络连接。','This batch may include mature or explicit content. OK authorizes following AO3 rating Proceed links for this job only. Cancel to opt out. Account preferences are unchanged. Login and verification remain manual. Download HTML files in sequence to Downloads/AO3. Duplicate names are numbered. Contents are not checked. Keep the browser online and spot-check files.'],
+ nativeMode:['HTML 使用浏览器直接下载（不检查正文）','Direct browser download for HTML (no content check)'],
+ directHint:['下方两个按钮会让后续作品使用浏览器直接下载。请先确认已保存的文件能打开正文。','Both actions use browser downloads going forward. Check the saved text first.'],
+ NATIVE_INTERRUPTED:['浏览器下载中断或目标不匹配，请先查看 Ctrl + J。','Download interrupted or destination changed. Check Ctrl + J.'],
  EMPTY:['未识别到作品，请检查列表、筛选条件和登录状态。','No works found. Check filters and login.'],
  NETWORK:['连接失败或超时，请检查 VPN。','Connection failed or timed out. Check VPN.'],
  SAVE:['浏览器未完成保存','Save interrupted'],FORMAT:['作品没有所选格式，请换格式新建任务。','Format unavailable. Queue another format.'],
@@ -51,6 +59,15 @@ if(visible?.rows?.length) {
     $('url').oninput=()=>$('alert').textContent=''
   }
 }
+function showDirectOption() {
+  $('directOption').hidden=$('format').value!=='html'
+  $('native').checked=false
+}
+showDirectOption()
+$('format').addEventListener('change',showDirectOption)
+$('native').addEventListener('change',()=>{
+  if($('native').checked && !confirm(t('nativeWarning'))) $('native').checked=false
+})
 const send=async(op,data={})=>{
   await chrome.runtime.sendMessage({to:'worker',op:'open'})
   for(let n=0;n<10;n++) {
@@ -88,10 +105,14 @@ function render(j,until,expanded) {
     const index=j.items.findIndex(i=>i.id===j.processing)
     node(card,'strong',(lang?'Processing ':'正在处理 ')+(index+1)+' / '+j.items.length+' · ID '+j.processing)
   }
+  const pending=j.items.find(i=>!i.result)
+  const isFile=pending && j.current && matchLink([j.current],pending.id,j.format||'epub')
+  if(j.native) node(card,'small',' · '+t('nativeMode')+(j.ratingConsent?(lang?' · Rating confirmed for batch':' · 已确认本批分级提示'):''))
   if(j.error) {
     const p=node(card,'p',t(j.error)+' ')
     p.className='error'
-    if(j.current) link(p,j.current,'AO3 ↗')
+    if(j.current) link(p,isFile?origin+'/works/'+pending.id:j.current,'AO3 ↗')
+    if(isFile && j.format==='html' && j.status==='paused') node(card,'p',t('directHint'))
   }
   if(j.status==='run' && until>Date.now()) node(card,'p',t('wait')+' '+new Date(until).toLocaleString())
   const actions=node(card,'div')
@@ -100,7 +121,24 @@ function render(j,until,expanded) {
     node(actions,'button',t(op)).onclick=()=>change(op,{key:j.key})
   }
   if(j.status==='run') action('pause')
-  if(j.status==='paused') action('resume')
+  if(j.status==='paused') {
+    if(isFile && j.format==='html') {
+      for(const op of ['manual','native']) {
+        const button=node(actions,'button',t(op))
+        button.onclick=()=>{button.disabled=true;change(op,{key:j.key,id:pending.id})}
+      }
+    } else {
+      action('resume')
+      if(j.format==='html' && !j.ratingConsent)
+        node(actions,'button',t('directResume')).onclick=()=>{
+          if($('native').checked || confirm(t('nativeWarning'))) { $('native').checked=false; change('directResume',{key:j.key}) }
+        }
+    }
+    if(j.error==='RATING') {
+      const id=j.items.find(i=>!i.result)?.id
+      node(actions,'button',t('skipRating')).onclick=()=>change('skipRating',{key:j.key,id})
+    }
+  }
   if(['run','paused'].includes(j.status)) action('cancel')
   if(j.status!=='run') {
     if(count('failed') && j.status!=='cancelled') action('retry')
@@ -141,7 +179,8 @@ document.querySelector('form').onsubmit=e=>{
   e.preventDefault()
   try {
     const url=source($('url').value)
-    change('add',{requestId:crypto.randomUUID(),url,format:$('format').value,visible:encodeURIComponent(url)===keyFromTab ? visible : null,all:$('all').value==='yes',mode:$('mode').value,naming:$('naming').value})
+    change('add',{native:$('native').checked,ratingConsent:$('native').checked,requestId:crypto.randomUUID(),url,format:$('format').value,visible:encodeURIComponent(url)===keyFromTab ? visible : null,all:$('all').value==='yes',mode:$('mode').value,naming:$('naming').value})
+    $('native').checked=false
   } catch { $('alert').textContent=t('URL') }
 }
 refresh()

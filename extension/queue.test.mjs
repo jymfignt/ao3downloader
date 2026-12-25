@@ -184,3 +184,127 @@ test('different submissions for same running job are refused; skip uses browser 
   await r.tick()
   assert.equal(r.state.jobs[0].items[0].result,'skip')
 })
+test('skip only the exact paused rating item, leave history intact',async()=>{
+  saved=null
+  const r=await boot()
+  await r.command(add)
+  const j=r.state.jobs[0]
+  Object.assign(j,{error:'RATING',status:'paused',current:origin+'/works/17'})
+  j.items.push({id:'18'})
+  assert.equal(r.command({op:'skipRating',key:j.key,id:'18'}),false)
+  await r.command({op:'skipRating',key:j.key,id:'17'})
+  assert.equal(j.items[0].result,'skip')
+  assert.equal(j.items[1].result,undefined)
+  assert.equal(j.status,'run')
+  assert.deepEqual(r.state.history,{})
+})
+test('resume reads already confirmed work even with a stale rating tab and another work open',async t=>{
+  const url=origin+'/works/98524041'
+  const confirmed=url+'?view_adult=true'
+  const orig=globalThis.chrome
+  t.after(()=>globalThis.chrome=orig)
+  const event={addListener(){}}
+  const reads=[]
+  globalThis.chrome={runtime:{onStartup:event,onInstalled:event,onMessage:event},alarms:{onAlarm:event},action:{onClicked:event},
+    tabs:{query:async()=>[{id:1,url,status:'complete'},{id:2,url:url+'0',status:'complete'},{id:3,url:confirmed,status:'complete'}]},
+    scripting:{executeScript:async({target:{tabId}})=>{
+      reads.push(tabId)
+      return [{result:tabId===1?{error:'RATING'}:{url:confirmed,links:[origin+'/downloads/98524041/example.html']}}]
+    }}}
+  const code=(await readFile(new URL('worker.js',import.meta.url),'utf8'))
+    .replaceAll("from './","from '"+new URL('.',import.meta.url).href)+'\nexport {readPage}'
+  const worker=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  assert.equal((await worker.readPage(url)).url,confirmed)
+  assert.deepEqual(reads,[1,3])
+})
+test('manual confirmation consumes only 98524041, then browser saves 96084661 exactly once',async t=>{
+  saved=null
+  const r=await boot()
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  const first='98524041',second='96084661'
+  const file=id=>origin+'/downloads/'+id+'/work.html?updated_at=1798118900'
+  await r.command({...add,url:origin+'/works/'+first,format:'html',mode:'force'})
+  const j=r.state.jobs[0]
+  j.items.push({id:second,title:'second',visible:{links:[file(second)]}})
+  Object.assign(j,{current:file(first),status:'paused',error:'CHECK'})
+  const requests=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='native'){requests.push(m.url);return 42}
+    return original(m)
+  }
+  assert.equal(r.command({op:'manual',key:j.key,id:second}),false)
+  await r.command({op:'manual',key:j.key,id:first})
+  assert.equal(r.command({op:'manual',key:j.key,id:first}),false)
+  const restart=await boot()
+  await restart.tick()
+  assert.deepEqual(requests,[file(second)])
+  assert.deepEqual(restart.state.jobs[0].items.map(i=>i.result),['done','done'])
+})
+test('browser interruption pauses without counting a successful download',async t=>{
+  saved=null
+  const r=await boot()
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  chrome.runtime.sendMessage=async m=>m.op==='native'?42:m.op==='status'?'interrupted':original(m)
+  await r.command({...add,format:'html',native:true,visible:{links:[origin+'/downloads/17/test.html']}})
+  await r.tick()
+  assert.equal(r.state.jobs[0].error,'NATIVE_INTERRUPTED')
+  assert.equal(r.state.jobs[0].status,'paused')
+  assert.deepEqual(r.state.history,{})
+})
+test('one direct selection processes 20 distinct works without prompts across restart',async t=>{
+  saved=null
+  let r=await boot()
+  const original=chrome.runtime.sendMessage, now=Date.now
+  let clock=now()
+  Date.now=()=>clock+=10000
+  t.after(()=>{Date.now=now;chrome.runtime.sendMessage=original})
+  const url=origin+'/users/jiuxiao/pseuds/jiuxiao/works?fandom_id=23172234'
+  const rows=Array.from({length:20},(_,n)=>({id:String(500+n),title:'Test',stamp:'a'}))
+  const ids=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='page') return {links:[origin+'/downloads/'+m.url.split('/').pop()+'/test.html']}
+    if(m.op==='native'){ids.push(m.work);return ids.length}
+    return original(m)
+  }
+  await r.command({...add,url,visible:{url,rows},mode:'force',format:'html',native:true})
+  for(let n=0;n<22;n++){
+    await r.tick()
+    if(n===4) r=await boot()
+  }
+  assert.deepEqual(ids,rows.map(w=>w.id))
+  assert.equal(r.state.jobs[0].status,'done')
+})
+test('rating link is followed once on the same work in a temporary tab only after consent',async t=>{
+  const old=globalThis.chrome, event={addListener(){}}
+  t.after(()=>globalThis.chrome=old)
+  const url=origin+'/works/98524041'
+  let page=url
+  const actions=[]
+  globalThis.chrome={runtime:{onStartup:event,onInstalled:event,onMessage:event},alarms:{onAlarm:event},action:{onClicked:event},
+    tabs:{query:async()=>[],create:async()=>({id:12}),get:async()=>({status:'complete',url:page,active:false}),
+      update:async(id,args)=>{actions.push([id,args.url]);page=args.url},remove:async()=>{}},
+    scripting:{executeScript:async()=>[{result:page===url?{error:'RATING',proceed:url+'?view_adult=true'}:{url:page,links:[origin+'/downloads/98524041/a.html']}}]}}
+  const code=(await readFile(new URL('worker.js',import.meta.url),'utf8'))
+    .replaceAll("from './","from '"+new URL('.',import.meta.url).href)+'\nexport {readPage,ratingLink}'
+  const worker=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  assert.equal((await worker.readPage(url)).error,'RATING')
+  assert.equal(actions.length,0)
+  assert.equal((await worker.readPage(url,true)).url,url+'?view_adult=true')
+  assert.deepEqual(actions,[[12,url+'?view_adult=true']])
+  for(const proceed of [origin+'/works/7?view_adult=true','https://example.org/works/98524041?view_adult=true',url+'?view_adult=false'])
+    assert.equal(worker.ratingLink({error:'RATING',proceed},url,true),null)
+  assert.equal(worker.ratingLink({error:'VERIFY',proceed:url+'?view_adult=true'},url,true),null)
+})
+test('old direct job only enables rating consent after explicit batch action',async()=>{
+  saved=null
+  const r=await boot()
+  await r.command({...add,format:'html',native:true})
+  const job=r.state.jobs[0]
+  assert.equal(job.ratingConsent,false)
+  await r.command({op:'pause',key:job.key})
+  await r.command({op:'directResume',key:job.key})
+  const restart=await boot()
+  assert.equal(restart.state.jobs[0].ratingConsent,true)
+})
