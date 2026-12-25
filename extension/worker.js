@@ -90,11 +90,19 @@ async function handle(m) {
       const matches=await chrome.downloads.search({state:'complete',filenameRegex:suffix,limit:50})
       return matches.some(d=>d.exists && d.byExtensionId===chrome.runtime.id) ? 'found' : 'missing'
     }
+    case 'native':
+      if(!/^\d+$/.test(m.work) || matchLink([m.url],m.work,'html')!==m.url) throw Error('URL')
+      return chrome.downloads.download({url:m.url,filename:m.name,conflictAction:'uniquify',saveAs:false})
     case 'save':
       if (!m.url.startsWith('blob:'+chrome.runtime.getURL(''))) throw Error('BLOB')
       return chrome.downloads.download({url:m.url,filename:m.name,conflictAction:'uniquify',saveAs:false})
-    case 'status':
-      return (await chrome.downloads.search({id:m.id}))[0]?.state || 'interrupted'
+    case 'status': {
+      const [file]=await chrome.downloads.search({id:m.id})
+      if(m.work && file?.state==='complete' &&
+        (!matchLink([file.finalUrl||file.url],m.work,'html') || !file.exists || file.fileSize===0))
+        return 'unconfirmed'
+      return file?.state || 'interrupted'
+    }
   }
 }
 chrome.runtime.onMessage.addListener((m,s,reply)=>{

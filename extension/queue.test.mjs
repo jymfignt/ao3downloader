@@ -217,3 +217,39 @@ test('resume reads already confirmed work even with a stale rating tab and anoth
   assert.equal((await worker.readPage(url)).url,confirmed)
   assert.deepEqual(reads,[1,3])
 })
+test('manual confirmation consumes only 98524041, then browser saves 96084661 exactly once',async t=>{
+  saved=null
+  const r=await boot()
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  const first='98524041',second='96084661'
+  const file=id=>origin+'/downloads/'+id+'/work.html?updated_at=1798118900'
+  await r.command({...add,url:origin+'/works/'+first,format:'html',mode:'force'})
+  const j=r.state.jobs[0]
+  j.items.push({id:second,title:'second',visible:{links:[file(second)]}})
+  Object.assign(j,{current:file(first),status:'paused',error:'CHECK'})
+  const requests=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='native'){requests.push(m.url);return 42}
+    return original(m)
+  }
+  assert.equal(r.command({op:'manual',key:j.key,id:second}),false)
+  await r.command({op:'manual',key:j.key,id:first})
+  assert.equal(r.command({op:'manual',key:j.key,id:first}),false)
+  const restart=await boot()
+  await restart.tick()
+  assert.deepEqual(requests,[file(second)])
+  assert.deepEqual(restart.state.jobs[0].items.map(i=>i.result),['done','done'])
+})
+test('browser interruption pauses without counting a successful download',async t=>{
+  saved=null
+  const r=await boot()
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  chrome.runtime.sendMessage=async m=>m.op==='native'?42:m.op==='status'?'interrupted':original(m)
+  await r.command({...add,format:'html',native:true,visible:{links:[origin+'/downloads/17/test.html']}})
+  await r.tick()
+  assert.equal(r.state.jobs[0].error,'NATIVE_INTERRUPTED')
+  assert.equal(r.state.jobs[0].status,'paused')
+  assert.deepEqual(r.state.history,{})
+})

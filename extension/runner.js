@@ -42,7 +42,7 @@ function command(m) {
     if(!formats.includes(format)) throw Error('FORMAT')
     if(m.requestId && state.jobs.some(j=>j.requestId===m.requestId)) return true
     if(state.jobs.some(j=>j.url===url && (j.format||'epub')===format && j.status==='run')) return 'DUP'
-    state.jobs.unshift({key:crypto.randomUUID(),requestId:m.requestId,format,url,mode:m.mode,naming:m.naming,all:m.all,
+    state.jobs.unshift({key:crypto.randomUUID(),requestId:m.requestId,format,url,native:m.native===true && format==='html',mode:m.mode,naming:m.naming,all:m.all,
       snapshot:!id && m.visible?.rows?.length ? m.visible : null,next:id?'':url,pages:[],items:id?[{id,title:id,stamp:'',visible:m.visible}]:[],status:'run',error:''})
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
@@ -50,8 +50,18 @@ function command(m) {
     if (m.op==='pause') j.status='paused'
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
-    if (m.op==='retry' || m.op==='resume' || m.op==='skipRating') {
+    if (m.op==='retry' || m.op==='resume' || m.op==='skipRating' || m.op==='manual' || m.op==='native') {
       if(state.jobs.some(other=>other!==j && other.url===j.url && (other.format||'epub')===(j.format||'epub') && other.status==='run')) return 'DUP'
+      if(m.op==='manual' || m.op==='native') {
+        const item=j.items.find(i=>!i.result)
+        if(j.status!=='paused' || !item || item.id!==m.id || j.format!=='html' ||
+           !matchLink([j.current],item.id,'html') || item.saving || Number.isInteger(item.download)) return false
+        j.native=true
+        if(m.op==='manual') {
+          item.manual=true
+          complete(j,item)
+        } else item.direct=j.current
+      }
       if(m.op==='skipRating') {
         const item=j.items.find(i=>!i.result)
         if(j.status!=='paused' || j.error!=='RATING' || !item || item.id!==m.id || workId(j.current)!==item.id) return false
@@ -105,32 +115,36 @@ async function request(j,url) {
     return blob
   }
 }
-async function save(j,i,blob) {
+async function save(j,i,blob,direct) {
   // Persist intent before the external side effect, even if the worker dies
   // before returning a download ID. Uncertain saves require explicit retry.
   i.saving=true
   await persist()
   if(j.status!=='run') { delete i.saving; return }
-  const url=URL.createObjectURL(blob)
+  const url=direct || URL.createObjectURL(blob)
+  i.native=!!direct
   try {
-    i.download=await worker('save',{url,name:filename(i,j.naming,j.format)})
+    i.download=await worker(direct?'native':'save',{url,work:i.id,name:filename(i,j.naming,j.format)})
     if(!Number.isInteger(i.download)) throw Error('SAVE')
     await persist()
     await finish(j,i)
   } catch(e) {
-    if(!Number.isInteger(i.download)) throw Error('UNCERTAIN')
+    if(i.saving && !Number.isInteger(i.download)) throw Error('UNCERTAIN')
     throw e
-  } finally { URL.revokeObjectURL(url) }
+  } finally { if(!direct) URL.revokeObjectURL(url) }
 }
 async function finish(j,i) {
   let status
   do {
-    status=await worker('status',{id:i.download})
+    status=await worker('status',{id:i.download,work:i.native?i.id:null})
     if(status==='in_progress') await wait(750)
   } while(status==='in_progress')
   delete i.download
   delete i.saving
-  if(status!=='complete') throw Error('SAVE')
+  if(status!=='complete') throw Error(i.native?'NATIVE_INTERRUPTED':'SAVE')
+  complete(j,i)
+}
+function complete(j,i) {
   state.history[!j.format || j.format==='epub' ? i.id : i.id+'.'+j.format]={stamp:i.stamp}
   i.result='done'
 }
@@ -157,6 +171,12 @@ async function step(j,i) {
     return
   }
   if(skip(state.history[!j.format || j.format==='epub' ? i.id : i.id+'.'+j.format],i,j.mode)) { i.result='skip'; return }
+  if(j.native && j.format==='html' && matchLink([i.direct],i.id,'html')) {
+    const direct=i.direct
+    delete i.direct
+    await pace(j,direct)
+    return save(j,i,null,direct)
+  }
   const url=origin+'/works/'+i.id
   let visible=i.visible
   delete i.visible
@@ -170,6 +190,10 @@ async function step(j,i) {
   const meta={url:direct,title:visible.title||i.title,author:visible.author||'Anonymous'}
   i.title=meta.title
   i.author=meta.author
+  if(j.native && format==='html') {
+    await pace(j,meta.url)
+    return save(j,i,null,meta.url)
+  }
   const blob=await request(j,meta.url)
   if(j.status==='run') await save(j,i,blob)
 }
