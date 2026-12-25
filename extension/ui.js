@@ -10,6 +10,9 @@ const dict={
  run:['排队或处理中','Queued / running'],paused:['已暂停','Paused'],cancelled:['已取消','Cancelled'],done:['完成','Done'],skip:['跳过','Skipped'],failed:['失败','Failed'],
  pause:['暂停','Pause'],resume:['继续','Resume'],retry:['重试失败项','Retry failed'],cancel:['取消任务','Cancel'],remove:['移除记录','Dismiss'],
  pages:['已读取页数','Pages read'],total:['已发现','Found'],wait:['下次请求','Next request'],items:['作品明细','Works'],pending:['待处理','Pending'],
+ DUP:['同一链接和格式已有运行中的任务，请查看现有进度。','Already running for this URL and format.'],
+ UPGRADE:['更新后已暂停旧任务，请只保留一个任务，避免重复下载。','Paused after update. Keep one job per list.'],
+ UNCERTAIN:['保存状态未知，请核对下载记录后再决定是否重试。','Save unconfirmed. Check downloads before retrying.'],
  TAB:['临时标签页关闭或读取超时，请检查页面后继续。','Tab closed or timed out. Check the page.'],
  LOGIN:['请在 AO3 登录后继续。','Sign in on AO3 before resuming.'],
  VERIFY:['请在保留的标签页完成人工验证后继续。','Check the verification tab before resuming.'],
@@ -81,6 +84,10 @@ function render(j,until,expanded) {
   bar.max=j.items.length||1
   bar.value=j.items.filter(i=>i.result).length
   node(card,'p',[t('pages')+' '+j.pages.length,t('total')+' '+j.items.length,...['done','skip','failed'].map(k=>t(k)+' '+count(k))].join('   ·   '))
+  if(j.processing && j.status==='run') {
+    const index=j.items.findIndex(i=>i.id===j.processing)
+    node(card,'strong',(lang?'Processing ':'正在处理 ')+(index+1)+' / '+j.items.length+' · ID '+j.processing)
+  }
   if(j.error) {
     const p=node(card,'p',t(j.error)+' ')
     p.className='error'
@@ -123,7 +130,9 @@ async function refresh() {
 }
 async function change(op,data) {
   try {
-    if(!await send(op,data)) throw Error()
+    const result=await send(op,data)
+    if(result==='DUP') { $('alert').textContent=t('DUP'); return }
+    if(!result) throw Error()
     $('alert').textContent=''
     await refresh()
   } catch { $('alert').textContent=t('OFF') }
@@ -132,7 +141,7 @@ document.querySelector('form').onsubmit=e=>{
   e.preventDefault()
   try {
     const url=source($('url').value)
-    change('add',{url,format:$('format').value,visible:encodeURIComponent(url)===keyFromTab ? visible : null,all:$('all').value==='yes',mode:$('mode').value,naming:$('naming').value})
+    change('add',{requestId:crypto.randomUUID(),url,format:$('format').value,visible:encodeURIComponent(url)===keyFromTab ? visible : null,all:$('all').value==='yes',mode:$('mode').value,naming:$('naming').value})
   } catch { $('alert').textContent=t('URL') }
 }
 refresh()

@@ -132,3 +132,55 @@ test('old paused job without snapshot resumes via tab and preserves verification
   assert.equal(j.error,'VERIFY')
   assert.equal(j.pages.length,0)
 })
+test('20 works: distinct file IDs even after a restart and repeated submission',async t=>{
+  saved=null
+  let r=await boot()
+  const original=chrome.runtime.sendMessage, now=Date.now
+  let clock=now()
+  Date.now=()=>clock+=10000
+  t.after(()=>{Date.now=now;chrome.runtime.sendMessage=original})
+  const url=origin+'/users/a/works'
+  const rows=Array.from({length:20},(_,n)=>({id:String(300+n),title:'Same',stamp:'a'}))
+  const input={...add,url,visible:{url,rows},mode:'force',format:'html',requestId:'test'}
+  const names=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='page') return {links:[origin+'/downloads/'+m.url.split('/').pop()+'/work.html']}
+    if(m.op==='save') names.push(m.name)
+    return original(m)
+  }
+  globalThis.fetch=async url=>({url,status:200,headers:new Headers(),ok:true,blob:async()=>new Blob(['<div id="preface">work</div>'])})
+  await r.command(structuredClone(input))
+  await r.command(structuredClone(input))
+  for(let n=0;n<45;n++){
+    await r.tick()
+    if(n===1) r=await boot()
+  }
+  assert.deepEqual(names,rows.map(w=>'AO3/'+w.id+'.html'))
+})
+test('unconfirmed first save never replays and next work can proceed',async()=>{
+  saved=null
+  const r=await boot()
+  await r.command(add)
+  const j=r.state.jobs[0]
+  j.items[0].saving=true
+  j.items.push({id:'18',title:'Next',visible:{href:origin+'/downloads/18/test.epub'}})
+  response(200)
+  const before=saves
+  await r.tick()
+  assert.equal(j.items[0].error,'UNCERTAIN')
+  assert.equal(saves,before)
+  await r.tick()
+  assert.equal(j.items[1].result,'done')
+  assert.equal(saves,before+1)
+})
+test('different submissions for same running job are refused; skip uses browser evidence',async t=>{
+  saved=null
+  const r=await boot()
+  await r.command(add)
+  assert.equal(r.command({...add,requestId:'other'}),'DUP')
+  const orig=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=orig)
+  chrome.runtime.sendMessage=async m=>m.op==='existing'?'found':orig(m)
+  await r.tick()
+  assert.equal(r.state.jobs[0].items[0].result,'skip')
+})
