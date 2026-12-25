@@ -67,6 +67,12 @@ async function handle(m) {
       if (m.value) await chrome.alarms.create('resume',{periodInMinutes:1})
       else await chrome.alarms.clear('resume')
       return true
+    case 'existing': {
+      if(!/^\d+$/.test(m.id) || !['html','pdf','epub','mobi','azw3'].includes(m.format)) return null
+      const suffix='(\\['+m.id+'\\]|[/\\\\]'+m.id+')( \\(\\d+\\))?\\.'+m.format+'$'
+      const matches=await chrome.downloads.search({state:'complete',filenameRegex:suffix,limit:50})
+      return matches.some(d=>d.exists && d.byExtensionId===chrome.runtime.id) ? 'found' : 'missing'
+    }
     case 'save':
       if (!m.url.startsWith('blob:'+chrome.runtime.getURL(''))) throw Error('BLOB')
       return chrome.downloads.download({url:m.url,filename:m.name,conflictAction:'uniquify',saveAs:false})

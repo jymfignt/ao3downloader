@@ -16,6 +16,13 @@ function store(value) {
   })
 }
 const state = await store() || {jobs:[],history:{},until:0}
+// Quarantine old active batches once on upgrade. Keep progress and history.
+if(!state.guardVersion) {
+  for(const job of state.jobs) if(job.status==='run' && !workId(job.url))
+    Object.assign(job,{status:'paused',error:'UPGRADE'})
+  state.guardVersion=1
+  await store(state)
+}
 const active = ()=>state.jobs.some(j=>j.status==='run')
 let writes = Promise.resolve()
 function persist() {
@@ -33,7 +40,9 @@ function command(m) {
     const id = workId(url)
     const format=m.format || 'epub'
     if(!formats.includes(format)) throw Error('FORMAT')
-    state.jobs.unshift({key:crypto.randomUUID(),format,url,mode:m.mode,naming:m.naming,all:m.all,
+    if(m.requestId && state.jobs.some(j=>j.requestId===m.requestId)) return true
+    if(state.jobs.some(j=>j.url===url && (j.format||'epub')===format && j.status==='run')) return 'DUP'
+    state.jobs.unshift({key:crypto.randomUUID(),requestId:m.requestId,format,url,mode:m.mode,naming:m.naming,all:m.all,
       snapshot:!id && m.visible?.rows?.length ? m.visible : null,next:id?'':url,pages:[],items:id?[{id,title:id,stamp:'',visible:m.visible}]:[],status:'run',error:''})
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
@@ -42,7 +51,9 @@ function command(m) {
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
     if (m.op==='retry' || m.op==='resume') {
+      if(state.jobs.some(other=>other!==j && other.url===j.url && (other.format||'epub')===(j.format||'epub') && other.status==='run')) return 'DUP'
       if (m.op==='retry') for (const i of j.items) if(i.result==='failed') {
+        delete i.saving
         delete i.result
         delete i.error
       }
@@ -90,12 +101,20 @@ async function request(j,url) {
   }
 }
 async function save(j,i,blob) {
+  // Persist intent before the external side effect, even if the worker dies
+  // before returning a download ID. Uncertain saves require explicit retry.
+  i.saving=true
+  await persist()
+  if(j.status!=='run') { delete i.saving; return }
   const url=URL.createObjectURL(blob)
   try {
     i.download=await worker('save',{url,name:filename(i,j.naming,j.format)})
     if(!Number.isInteger(i.download)) throw Error('SAVE')
     await persist()
     await finish(j,i)
+  } catch(e) {
+    if(!Number.isInteger(i.download)) throw Error('UNCERTAIN')
+    throw e
   } finally { URL.revokeObjectURL(url) }
 }
 async function finish(j,i) {
@@ -105,6 +124,7 @@ async function finish(j,i) {
     if(status==='in_progress') await wait(750)
   } while(status==='in_progress')
   delete i.download
+  delete i.saving
   if(status!=='complete') throw Error('SAVE')
   state.history[!j.format || j.format==='epub' ? i.id : i.id+'.'+j.format]={stamp:i.stamp}
   i.result='done'
@@ -126,6 +146,11 @@ async function step(j,i) {
     return
   }
   if(Number.isInteger(i.download)) return finish(j,i)
+  if(i.saving) throw Error('UNCERTAIN')
+  if(j.mode==='skip' && await worker('existing',{id:i.id,format:j.format||'epub'})==='found') {
+    i.result='skip'
+    return
+  }
   if(skip(state.history[!j.format || j.format==='epub' ? i.id : i.id+'.'+j.format],i,j.mode)) { i.result='skip'; return }
   const url=origin+'/works/'+i.id
   let visible=i.visible
@@ -147,6 +172,7 @@ async function tick() {
   const j=state.jobs.findLast(job=>job.status==='run')
   if(!j) return
   const i=j.items.find(w=>!w.result)
+  j.processing=i?.id || ''
   try {
     await step(j,i)
     j.error=''
@@ -159,11 +185,12 @@ async function tick() {
     if(code==='429' || code==='NETWORK' || /^5\d\d$/.test(code)) {
       if(code!=='429') state.until=Date.now()+15000*2**(j.tries-1)
       if(j.tries>=4) j.status='paused'
-    } else if(i && ['404','410','INVALID','FORMAT','SAVE'].includes(code)) {
+    } else if(i && ['404','410','INVALID','FORMAT','SAVE','UNCERTAIN'].includes(code)) {
       Object.assign(i,{result:'failed',error:code})
       j.tries=0
     } else j.status='paused'
   } finally {
+    j.processing=''
     await persist()
     if(!active()) await worker('active',{value:false})
   }
