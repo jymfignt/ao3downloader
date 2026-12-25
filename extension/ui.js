@@ -16,7 +16,8 @@ const dict={
  TAB:['临时标签页关闭或读取超时，请检查页面后继续。','Tab closed or timed out. Check the page.'],
  LOGIN:['请在 AO3 登录后继续。','Sign in on AO3 before resuming.'],
  VERIFY:['请在保留的标签页完成人工验证后继续。','Check the verification tab before resuming.'],
- RATING:['作品有分级提示，请在 AO3 查看后再继续。','Review the rating notice on AO3.'],
+ skipRating:['跳过本篇','Skip this work'],
+ RATING:['请在 AO3 确认分级。看到正文和 Download 后保留该标签页，再回这里点「继续」。','After reviewing the rating, keep the work tab with Download open, then resume here.'],
  REDIRECT:['页面地址发生变化，请检查保留的标签页。','Unexpected redirect. Check the tab.'],
  CHECK:['请在 AO3 检查登录、分级提示或人工验证，再点继续。','Check login, rating prompts or verification on AO3, then resume.'],
  EMPTY:['未识别到作品，请检查列表、筛选条件和登录状态。','No works found. Check filters and login.'],
@@ -100,7 +101,13 @@ function render(j,until,expanded) {
     node(actions,'button',t(op)).onclick=()=>change(op,{key:j.key})
   }
   if(j.status==='run') action('pause')
-  if(j.status==='paused') action('resume')
+  if(j.status==='paused') {
+    action('resume')
+    if(j.error==='RATING') {
+      const id=j.items.find(i=>!i.result)?.id
+      node(actions,'button',t('skipRating')).onclick=()=>change('skipRating',{key:j.key,id})
+    }
+  }
   if(['run','paused'].includes(j.status)) action('cancel')
   if(j.status!=='run') {
     if(count('failed') && j.status!=='cancelled') action('retry')

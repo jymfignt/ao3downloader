@@ -1,5 +1,5 @@
 import {capture} from './capture.mjs'
-import {source,workId} from './core.mjs'
+import {source,workId,matchLink,formats} from './core.mjs'
 
 let creating
 async function start() {
@@ -31,6 +31,23 @@ async function readTab(tabId) {
 // tab after successful extraction, if it is still inactive on the requested URL.
 async function readPage(url) {
   if(source(url)!==url) return {error:'URL'}
+  const id=workId(url)
+  if(id) {
+    // A rating confirmation can be local to a specific tab URL. Do not
+    // navigate, close, or change the user's tabs or acknowledge notices.
+    const tabs=await chrome.tabs.query({url:url+'*'})
+    let notice
+    for(const candidate of tabs) {
+      try {
+        if(candidate.discarded || candidate.status!=='complete' || source(candidate.url)!==url) continue
+        const page=await readTab(candidate.id)
+        if(page?.error==='RATING') { notice=page; continue }
+        if(page?.url && source(page.url)===url &&
+           formats.some(f=>matchLink(page.links,id,f))) return page
+      } catch { /* A matching tab may have closed or navigated. */ }
+    }
+    if(notice) return notice
+  }
   const tab=await chrome.tabs.create({url,active:false})
   try {
     for(let n=0;n<80;n++) {

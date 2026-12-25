@@ -50,8 +50,13 @@ function command(m) {
     if (m.op==='pause') j.status='paused'
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
-    if (m.op==='retry' || m.op==='resume') {
+    if (m.op==='retry' || m.op==='resume' || m.op==='skipRating') {
       if(state.jobs.some(other=>other!==j && other.url===j.url && (other.format||'epub')===(j.format||'epub') && other.status==='run')) return 'DUP'
+      if(m.op==='skipRating') {
+        const item=j.items.find(i=>!i.result)
+        if(j.status!=='paused' || j.error!=='RATING' || !item || item.id!==m.id || workId(j.current)!==item.id) return false
+        item.result='skip'
+      }
       if (m.op==='retry') for (const i of j.items) if(i.result==='failed') {
         delete i.saving
         delete i.result

@@ -184,3 +184,36 @@ test('different submissions for same running job are refused; skip uses browser 
   await r.tick()
   assert.equal(r.state.jobs[0].items[0].result,'skip')
 })
+test('skip only the exact paused rating item, leave history intact',async()=>{
+  saved=null
+  const r=await boot()
+  await r.command(add)
+  const j=r.state.jobs[0]
+  Object.assign(j,{error:'RATING',status:'paused',current:origin+'/works/17'})
+  j.items.push({id:'18'})
+  assert.equal(r.command({op:'skipRating',key:j.key,id:'18'}),false)
+  await r.command({op:'skipRating',key:j.key,id:'17'})
+  assert.equal(j.items[0].result,'skip')
+  assert.equal(j.items[1].result,undefined)
+  assert.equal(j.status,'run')
+  assert.deepEqual(r.state.history,{})
+})
+test('resume reads already confirmed work even with a stale rating tab and another work open',async t=>{
+  const url=origin+'/works/98524041'
+  const confirmed=url+'?view_adult=true'
+  const orig=globalThis.chrome
+  t.after(()=>globalThis.chrome=orig)
+  const event={addListener(){}}
+  const reads=[]
+  globalThis.chrome={runtime:{onStartup:event,onInstalled:event,onMessage:event},alarms:{onAlarm:event},action:{onClicked:event},
+    tabs:{query:async()=>[{id:1,url,status:'complete'},{id:2,url:url+'0',status:'complete'},{id:3,url:confirmed,status:'complete'}]},
+    scripting:{executeScript:async({target:{tabId}})=>{
+      reads.push(tabId)
+      return [{result:tabId===1?{error:'RATING'}:{url:confirmed,links:[origin+'/downloads/98524041/example.html']}}]
+    }}}
+  const code=(await readFile(new URL('worker.js',import.meta.url),'utf8'))
+    .replaceAll("from './","from '"+new URL('.',import.meta.url).href)+'\nexport {readPage}'
+  const worker=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  assert.equal((await worker.readPage(url)).url,confirmed)
+  assert.deepEqual(reads,[1,3])
+})
