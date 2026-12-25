@@ -4,7 +4,12 @@ export function capture() {
   if(location.pathname.includes('/users/login')) return {error:'LOGIN'}
   if(document.querySelector('#challenge-form,#challenge-running,#challenge-stage') ||
      /just a moment|attention required/i.test(document.title)) return {error:'VERIFY'}
-  if(location.pathname.match(/works\/\d+/) && document.querySelector('a[href*="view_adult=true"]') && !document.querySelector('a[href*="/downloads/"]')) return {error:'RATING'}
+  if(location.pathname.match(/works\/\d+/) && document.querySelector('a[href*="view_adult=true"]') && !document.querySelector('a[href*="/downloads/"]')) {
+    const proceed=[...document.querySelectorAll('a[href*="view_adult=true"]')].find(a=>
+      a.origin===location.origin && a.pathname===location.pathname &&
+      new URL(a.href).searchParams.get('view_adult')==='true')
+    return {error:'RATING',proceed:proceed?.href}
+  }
   if(/retry later|too many requests/i.test(document.body?.innerText.slice(0,150))) return {error:'429'}
   const rows=[]
   for(const entry of document.querySelectorAll('li.blurb')) {

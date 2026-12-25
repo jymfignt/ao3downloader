@@ -253,3 +253,58 @@ test('browser interruption pauses without counting a successful download',async 
   assert.equal(r.state.jobs[0].status,'paused')
   assert.deepEqual(r.state.history,{})
 })
+test('one direct selection processes 20 distinct works without prompts across restart',async t=>{
+  saved=null
+  let r=await boot()
+  const original=chrome.runtime.sendMessage, now=Date.now
+  let clock=now()
+  Date.now=()=>clock+=10000
+  t.after(()=>{Date.now=now;chrome.runtime.sendMessage=original})
+  const url=origin+'/users/jiuxiao/pseuds/jiuxiao/works?fandom_id=23172234'
+  const rows=Array.from({length:20},(_,n)=>({id:String(500+n),title:'Test',stamp:'a'}))
+  const ids=[]
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='page') return {links:[origin+'/downloads/'+m.url.split('/').pop()+'/test.html']}
+    if(m.op==='native'){ids.push(m.work);return ids.length}
+    return original(m)
+  }
+  await r.command({...add,url,visible:{url,rows},mode:'force',format:'html',native:true})
+  for(let n=0;n<22;n++){
+    await r.tick()
+    if(n===4) r=await boot()
+  }
+  assert.deepEqual(ids,rows.map(w=>w.id))
+  assert.equal(r.state.jobs[0].status,'done')
+})
+test('rating link is followed once on the same work in a temporary tab only after consent',async t=>{
+  const old=globalThis.chrome, event={addListener(){}}
+  t.after(()=>globalThis.chrome=old)
+  const url=origin+'/works/98524041'
+  let page=url
+  const actions=[]
+  globalThis.chrome={runtime:{onStartup:event,onInstalled:event,onMessage:event},alarms:{onAlarm:event},action:{onClicked:event},
+    tabs:{query:async()=>[],create:async()=>({id:12}),get:async()=>({status:'complete',url:page,active:false}),
+      update:async(id,args)=>{actions.push([id,args.url]);page=args.url},remove:async()=>{}},
+    scripting:{executeScript:async()=>[{result:page===url?{error:'RATING',proceed:url+'?view_adult=true'}:{url:page,links:[origin+'/downloads/98524041/a.html']}}]}}
+  const code=(await readFile(new URL('worker.js',import.meta.url),'utf8'))
+    .replaceAll("from './","from '"+new URL('.',import.meta.url).href)+'\nexport {readPage,ratingLink}'
+  const worker=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  assert.equal((await worker.readPage(url)).error,'RATING')
+  assert.equal(actions.length,0)
+  assert.equal((await worker.readPage(url,true)).url,url+'?view_adult=true')
+  assert.deepEqual(actions,[[12,url+'?view_adult=true']])
+  for(const proceed of [origin+'/works/7?view_adult=true','https://example.org/works/98524041?view_adult=true',url+'?view_adult=false'])
+    assert.equal(worker.ratingLink({error:'RATING',proceed},url,true),null)
+  assert.equal(worker.ratingLink({error:'VERIFY',proceed:url+'?view_adult=true'},url,true),null)
+})
+test('old direct job only enables rating consent after explicit batch action',async()=>{
+  saved=null
+  const r=await boot()
+  await r.command({...add,format:'html',native:true})
+  const job=r.state.jobs[0]
+  assert.equal(job.ratingConsent,false)
+  await r.command({op:'pause',key:job.key})
+  await r.command({op:'directResume',key:job.key})
+  const restart=await boot()
+  assert.equal(restart.state.jobs[0].ratingConsent,true)
+})

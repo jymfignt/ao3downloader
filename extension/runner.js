@@ -42,7 +42,7 @@ function command(m) {
     if(!formats.includes(format)) throw Error('FORMAT')
     if(m.requestId && state.jobs.some(j=>j.requestId===m.requestId)) return true
     if(state.jobs.some(j=>j.url===url && (j.format||'epub')===format && j.status==='run')) return 'DUP'
-    state.jobs.unshift({key:crypto.randomUUID(),requestId:m.requestId,format,url,native:m.native===true && format==='html',mode:m.mode,naming:m.naming,all:m.all,
+    state.jobs.unshift({key:crypto.randomUUID(),requestId:m.requestId,format,url,native:m.native===true && format==='html',ratingConsent:m.native===true && m.ratingConsent===true && format==='html',mode:m.mode,naming:m.naming,all:m.all,
       snapshot:!id && m.visible?.rows?.length ? m.visible : null,next:id?'':url,pages:[],items:id?[{id,title:id,stamp:'',visible:m.visible}]:[],status:'run',error:''})
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
@@ -50,8 +50,13 @@ function command(m) {
     if (m.op==='pause') j.status='paused'
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
-    if (m.op==='retry' || m.op==='resume' || m.op==='skipRating' || m.op==='manual' || m.op==='native') {
+    if (m.op==='retry' || m.op==='directResume' || m.op==='resume' || m.op==='skipRating' || m.op==='manual' || m.op==='native') {
       if(state.jobs.some(other=>other!==j && other.url===j.url && (other.format||'epub')===(j.format||'epub') && other.status==='run')) return 'DUP'
+      if(m.op==='directResume') {
+        if(j.status!=='paused' || j.format!=='html') return false
+        j.native=true
+        j.ratingConsent=true
+      }
       if(m.op==='manual' || m.op==='native') {
         const item=j.items.find(i=>!i.result)
         if(j.status!=='paused' || !item || item.id!==m.id || j.format!=='html' ||
@@ -91,7 +96,7 @@ async function pace(j,url) {
 }
 async function readPage(j,url) {
   await pace(j,url)
-  const data=await worker('page',{url})
+  const data=await worker('page',{url,ratingConsent:!!(j.native && j.ratingConsent && j.format==='html' && workId(url))})
   if(data?.error==='429') state.until=Date.now()+300000
   if(!data || data.error) throw Error(data?.error||'TAB')
   return data
