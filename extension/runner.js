@@ -47,6 +47,9 @@ function command(m) {
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
     if (!j) return
+    // A second task center can still show stale buttons between refreshes.
+    // Acknowledge the message so its UI refreshes without reviving this job.
+    if (j.status==='cancelled' && m.op!=='remove') return true
     if (m.op==='pause') j.status='paused'
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
@@ -141,8 +144,16 @@ async function save(j,i,blob,direct) {
 async function finish(j,i) {
   let status
   do {
-    status=await worker('status',{id:i.download,work:i.native?i.id:null})
-    if(status==='in_progress') await wait(750)
+    // A missing reply is not a failed download. Keep the ID for a status-only resume.
+    if(j.status!=='run') return
+    try {
+      status=await worker('status',{id:i.download,work:i.native?i.id:null})
+    } catch { throw Error('STATUS') }
+    if(!status) throw Error('STATUS')
+    if(status==='in_progress') {
+      if(j.status!=='run') return
+      await wait(750)
+    }
   } while(status==='in_progress')
   delete i.download
   delete i.saving

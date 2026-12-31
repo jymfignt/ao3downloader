@@ -29,6 +29,7 @@ const dict={
  NATIVE_INTERRUPTED:['浏览器下载中断或目标不匹配，请先查看 Ctrl + J。','Download interrupted or destination changed. Check Ctrl + J.'],
  EMPTY:['未识别到作品，请检查列表、筛选条件和登录状态。','No works found. Check filters and login.'],
  NETWORK:['连接失败或超时，请检查 VPN。','Connection failed or timed out. Check VPN.'],
+ STATUS:['暂时无法读取下载状态。点击「继续」重新检查原下载。','Status unavailable. Resume to check the existing download.'],
  SAVE:['浏览器未完成保存','Save interrupted'],FORMAT:['作品没有所选格式，请换格式新建任务。','Format unavailable. Queue another format.'],
  NO_LINK:['未找到下载入口。请在作品正文页打开 Download 菜单，再点击扩展图标添加任务。','No download link. Open Download on the work and click the extension again.'],
  BAD_HTML:['返回的 HTML 未识别为作品，可能是登录页或验证页，已停止保存。','Unrecognized HTML. Check for login or verification.'],
@@ -107,12 +108,13 @@ function render(j,until,expanded) {
   }
   const pending=j.items.find(i=>!i.result)
   const isFile=pending && j.current && matchLink([j.current],pending.id,j.format||'epub')
+  const awaitingSave=pending && (pending.saving || Number.isInteger(pending.download))
   if(j.native) node(card,'small',' · '+t('nativeMode')+(j.ratingConsent?(lang?' · Rating confirmed for batch':' · 已确认本批分级提示'):''))
   if(j.error) {
     const p=node(card,'p',t(j.error)+' ')
     p.className='error'
     if(j.current) link(p,isFile?origin+'/works/'+pending.id:j.current,'AO3 ↗')
-    if(isFile && j.format==='html' && j.status==='paused') node(card,'p',t('directHint'))
+    if(isFile && !awaitingSave && j.format==='html' && j.status==='paused') node(card,'p',t('directHint'))
   }
   if(j.status==='run' && until>Date.now()) node(card,'p',t('wait')+' '+new Date(until).toLocaleString())
   const actions=node(card,'div')
@@ -122,14 +124,14 @@ function render(j,until,expanded) {
   }
   if(j.status==='run') action('pause')
   if(j.status==='paused') {
-    if(isFile && j.format==='html') {
+    if(isFile && !awaitingSave && j.format==='html') {
       for(const op of ['manual','native']) {
         const button=node(actions,'button',t(op))
         button.onclick=()=>{button.disabled=true;change(op,{key:j.key,id:pending.id})}
       }
     } else {
       action('resume')
-      if(j.format==='html' && !j.ratingConsent)
+      if(!awaitingSave && j.format==='html' && !j.ratingConsent)
         node(actions,'button',t('directResume')).onclick=()=>{
           if($('native').checked || confirm(t('nativeWarning'))) { $('native').checked=false; change('directResume',{key:j.key}) }
         }

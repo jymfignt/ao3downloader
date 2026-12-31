@@ -6,6 +6,12 @@
 > - 同一会话连续访问 AO3 时随机等待 4–8 秒，ExtraWaitTime 仍额外生效。遇到 429 按 Retry-After 秒数暂停，缺失或无效时等待 300 秒。
 > - 增加 EPUB 容器和 mimetype 检查、作者与 fandom 分页去重测试及在线检查脚本。保留上游版权声明和 GPL-3.0 许可，见 [LICENSE](LICENSE)。
 
+### 选择入口
+
+- **桌面 Chrome / Edge 扩展**：无需 Python。按[扩展安装和队列恢复指南](extension/README.md)加载本仓库的 `extension/` 目录。更新时保留原目录和浏览器配置。扩展在本机保存队列，与 Python 工具的记录相互独立。
+- **Python 命令行**：按下方步骤启动本分支。文后原项目的快捷安装链接指向上游，不包含此分支的全部修改。
+- **离线开发验证**：仓库根目录运行 `node --test extension/test.mjs extension/queue.test.mjs`（Node 22+）和 `uv run --frozen python -m pytest test/ -q`。扩展测试使用模拟下载接口，不需要真实账号。
+
 ### 从源码运行
 
 在项目根目录使用 Python 3.9–3.12 执行 `python -m pip install -r requirements.txt`，然后执行 `python -m ao3downloader.main`。首次启动会从包内模板生成根目录 settings.ini。
