@@ -376,3 +376,25 @@ test('missing status replies preserve the existing download ID across restart',a
   assert.equal(downloads,1)
   assert.equal(r.state.jobs[0].items[0].result,'done')
 })
+
+test('stale controls cannot revive a cancelled queue, even after restart',async()=>{
+  saved=null
+  let r=await boot()
+  const before=saves
+  await r.command(add)
+  const {key}=r.state.jobs[0]
+  await r.command({op:'pause',key})
+  await r.command({op:'cancel',key})
+  for(const op of ['resume','pause','retry']) {
+    await r.command({op,key})
+    assert.equal(r.state.jobs[0].status,'cancelled')
+  }
+  r=await boot()
+  await r.command({op:'resume',key})
+  await r.tick()
+  assert.equal(r.state.jobs[0].status,'cancelled')
+  assert.equal(saves,before)
+  assert.deepEqual(r.state.history,{})
+  await r.command({op:'remove',key})
+  assert.equal(r.state.jobs.length,0)
+})

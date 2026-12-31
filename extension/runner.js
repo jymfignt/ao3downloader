@@ -47,6 +47,9 @@ function command(m) {
   } else {
     const j = state.jobs.find(j=>j.key===m.key)
     if (!j) return
+    // A second task center can still show stale buttons between refreshes.
+    // Acknowledge the message so its UI refreshes without reviving this job.
+    if (j.status==='cancelled' && m.op!=='remove') return true
     if (m.op==='pause') j.status='paused'
     if (m.op==='cancel') j.status='cancelled'
     if (m.op==='remove' && j.status!=='run') state.jobs.splice(state.jobs.indexOf(j),1)
