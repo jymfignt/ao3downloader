@@ -308,3 +308,71 @@ test('old direct job only enables rating consent after explicit batch action',as
   const restart=await boot()
   assert.equal(restart.state.jobs[0].ratingConsent,true)
 })
+test('pause or cancel a pending browser download without blocking the next job',async t=>{
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  for(const op of ['pause','cancel']) {
+    saved=null
+    let r=await boot()
+    await r.command({...add,format:'html',native:true,visible:{links:[origin+'/downloads/17/test.html']}})
+    const job=r.state.jobs[0]
+    let downloads=0, polls=0
+    chrome.runtime.sendMessage=async m=>{
+      if(m.op==='native') { downloads++; return 42 }
+      if(m.op==='status') {
+        assert.equal(m.id,42)
+        if(++polls===1) {
+          await r.command({op,key:job.key})
+          return 'in_progress'
+        }
+        return 'complete'
+      }
+      return original(m)
+    }
+    await r.tick()
+    assert.equal(polls,1)
+    assert.equal(job.items[0].download,42)
+    assert.deepEqual(r.state.history,{})
+    await r.command({...add,url:origin+'/works/20',mode:'skip'})
+    r.state.history['20']={stamp:''}
+    await r.tick()
+    assert.equal(r.state.jobs[0].items[0].result,'skip')
+    if(op==='pause') {
+      r=await boot()
+      await r.command({op:'resume',key:job.key})
+      await r.tick()
+      assert.equal(r.state.jobs.find(j=>j.key===job.key).items[0].result,'done')
+      assert.equal(polls,2)
+    }
+    assert.equal(downloads,1)
+  }
+})
+
+test('missing status replies preserve the existing download ID across restart',async t=>{
+  const original=chrome.runtime.sendMessage
+  t.after(()=>chrome.runtime.sendMessage=original)
+  saved=null
+  let r=await boot(), downloads=0
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='native') { downloads++; return 71 }
+    if(m.op==='status') return null
+    return original(m)
+  }
+  await r.command({...add,format:'html',native:true,visible:{links:[origin+'/downloads/17/test.html']}})
+  await r.tick()
+  const j=r.state.jobs[0]
+  assert.equal(j.status,'paused')
+  assert.equal(j.error,'STATUS')
+  assert.equal(j.items[0].download,71)
+  assert.deepEqual(r.state.history,{})
+  r=await boot()
+  chrome.runtime.sendMessage=async m=>{
+    if(m.op==='status') { assert.equal(m.id,71); return 'complete' }
+    if(m.op==='native') downloads++
+    return original(m)
+  }
+  await r.command({op:'resume',key:j.key})
+  await r.tick()
+  assert.equal(downloads,1)
+  assert.equal(r.state.jobs[0].items[0].result,'done')
+})
